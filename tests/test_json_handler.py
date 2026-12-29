@@ -406,6 +406,49 @@ class JsonInputHandlerTest(unittest.TestCase):
                 )
         self.assertEqual(sample_path.read_bytes(), sample_before)
 
+    def test_skips_null_entries_in_documents_array(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        sample_path = repo_root / "examples" / "manifest.json"
+        sample = json.loads(sample_path.read_text(encoding="utf-8"))
+        applicant = dict(sample["applicants"][0])
+        applicant["documents"] = [
+            applicant["documents"][0],
+            None,
+            applicant["documents"][1],
+        ]
+        manifest = {
+            "comparison_matrix": sample["comparison_matrix"],
+            "applicants": [applicant],
+        }
+        fake_client = FakeS3Client()
+        boto3_mock = Mock()
+        boto3_mock.client.return_value = fake_client
+        handler_module = "src.input_handlers.json_handler"
+        previous_module = sys.modules.pop(handler_module, None)
+        try:
+            with TemporaryDirectory() as root, patch.dict(
+                sys.modules, {"boto3": boto3_mock, "dotenv": Mock()}
+            ), patch.object(handlers, "json_handler", None, create=True):
+                from src.input_handlers.json_handler import JsonInputHandler
+
+                case_path = Path(root) / "case.json"
+                case_path.write_text(json.dumps(manifest), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    people = list(JsonInputHandler(str(case_path)).get_applicants())
+        finally:
+            sys.modules.pop(handler_module, None)
+            if previous_module is not None:
+                sys.modules[handler_module] = previous_module
+
+        self.assertEqual([person.role for person in people], ["Applicant"])
+        self.assertEqual(
+            fake_client.downloads,
+            [
+                ("example-bucket", "demo/id.jpg"),
+                ("example-bucket", "demo/selfie.jpg"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
